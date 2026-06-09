@@ -1,5 +1,7 @@
+import torch
 import os
 import json
+import shutil
 import uuid
 from django.shortcuts import render
 from django.views import View
@@ -15,22 +17,10 @@ from .services.chunking import chapter_recursive_chunking
 from .services.vectordb import (create_vector_store, load_vector_store, save_chunks, load_chunks, save_bm25, load_bm25)
 from .services.hybrid_search import hybrid_search, build_bm25
 from .services.reranker import rerank_chunks
-from .services.llm import generate_response, condense_question, llm
+from .services.llm import generate_response, llm
 from .services.session_store import get_history, add_to_history, clear_history
-from .services.cache import LRUCache
-from .services.query_router import detect_query_type
 from .services.metadata_extractor import extract_headings
-
-# Global in‑process LRU cache for FAISS stores (capacity 3 sessions)
-_faiss_cache = LRUCache(capacity=3)
-
-_rag_cache = {
-    "session_id":   None,
-    "vector_store": None,
-    "chunks":       None,
-    "bm25":         None,
-            }
-
+from .services.metadata_service import get_document_count, get_document_names, get_chapter_names
 
 class FileUploadSerializer(serializers.Serializer):
     file = serializers.FileField(help_text="Upload a document (.pdf, .docx, .txt, .xlsx, .xls)")
@@ -136,22 +126,24 @@ class RAGUploadAPIView(APIView):
                 doc.metadata["session_id"] = session.session_id
                 
             chunks = chapter_recursive_chunking(documents)
-            save_chunks(session_id,chunks)
-            vector_store = create_vector_store(chunks, session_id)
 
-            try:
-                # FAISS does not expose a get() method; we already have the chunks list.
+            existing_chunks = load_chunks(session_id)
+            if existing_chunks:
+                all_chunks = existing_chunks + chunks
+            else:
                 all_chunks = chunks
-            except Exception as e:
-                print(f"Error fetching existing chunks: {e}")
-                all_chunks = chunks
+            
+            save_chunks(session_id, all_chunks)
 
-            _rag_cache["session_id"]   = session_id
-            _rag_cache["vector_store"] = vector_store
-            _rag_cache["chunks"]       = all_chunks
+            vector_store = load_vector_store(session_id)
+            if vector_store:
+                vector_store.add_documents(chunks)
+                vector_store.save_local(os.path.join("faiss_indices", f"{session_id}.index"))
+            else:
+                vector_store = create_vector_store(chunks, session_id)
+
             bm25_index = build_bm25(all_chunks)
             save_bm25(session_id,bm25_index)
-            _rag_cache["bm25"] = bm25_index
 
             all_doc_names = list(session.documents.values_list("document_name", flat=True))
 
@@ -194,72 +186,16 @@ class RAGQueryAPIView(APIView):
                     {"error": f"Session '{session_id}' not found. Please upload a document to start a new session."},
                     status=status.HTTP_404_NOT_FOUND)
 
-            query_type = detect_query_type(original_query)
-            if query_type == "document_count":
-                count = SessionDocument.objects.filter(session=session).count()
-                return Response(
-                    {
-                        "session_id": session_id,
-                        "query": original_query,
-                        "answer": f"There are {count} document(s) uploaded in this session."
-                    },status=status.HTTP_200_OK)
-
-            if query_type == "document_names":
-                docs = list(SessionDocument.objects.filter(session=session).values_list("document_name", flat=True))
-                return Response(
-                    {
-                        "session_id": session_id,
-                        "query": original_query,
-                        "answer": docs
-                    },status=status.HTTP_200_OK)
-
-            if query_type == "chapter_names":
-                metadata_rows = DocumentMetadata.objects.filter(session=session)
-                chapters = []
-                for row in metadata_rows:
-                    try:
-                        headings = json.loads(row.headings)
-                        for item in headings:
-                            if isinstance(item, dict):
-                                text = item.get("text")
-                                if text:
-                                    chapters.append(text)
-                    except Exception:
-                        continue
-
-                return Response(
-                    {"session_id": session_id,"query": original_query,"answer": chapters}, status=status.HTTP_200_OK)
-
-        
-            if _rag_cache["session_id"] == session_id and _rag_cache["vector_store"] is not None:
-                vector_store = _rag_cache["vector_store"]
-                chunks = _rag_cache["chunks"]
-                bm25 = _rag_cache["bm25"]
-            else:
-                vector_store = _faiss_cache.get(session_id)
-                if vector_store is None:
-                    vector_store = load_vector_store(session_id)
-                    _faiss_cache.put(session_id, vector_store)
-
-                chunks = load_chunks(session_id)
-                bm25 = load_bm25(session_id)
-                if chunks is None:
-                    print(f"[WARNING] chunks.pkl missing for {session_id}")
-                    chunks = []
-
-                if bm25 is None:
-                    print(f"[WARNING] bm25.pkl missing for {session_id}")
-                    bm25 = build_bm25(chunks) if chunks else None
-
-
-                _rag_cache.update({
-                    "session_id":   session_id,
-                    "vector_store": vector_store,
-                    "chunks":       chunks,
-                    "bm25":         bm25
-                })
-                # Also store the FAISS store in the LRU cache for quick reuse
-                _faiss_cache.put(session_id, vector_store)
+            vector_store = load_vector_store(session_id)
+            chunks = load_chunks(session_id)
+            bm25 = load_bm25(session_id)
+            
+            if chunks is None:
+                print(f"[WARNING] chunks.pkl missing for {session_id}")
+                chunks = []
+            if bm25 is None:
+                print(f"[WARNING] bm25.pkl missing for {session_id}")
+                bm25 = build_bm25(chunks) if chunks else None
 
             # 3. Load this session's chat history from the database
             chat_history = get_history(session_id)
@@ -268,26 +204,29 @@ class RAGQueryAPIView(APIView):
             HISTORY_WINDOW = 3   # number of recent Q+A turns to keep (each turn = 2 messages)
             recent_history = chat_history[-(HISTORY_WINDOW * 2):] if chat_history else []
 
-            if recent_history:
-                search_query = condense_question(recent_history, original_query)
-            else:
-                search_query = original_query
+            search_query = original_query
 
-            if chunks and bm25 is not None:
-                query_type = detect_query_type(original_query)
-                if query_type == "semantic":
-                    retrieved_docs = hybrid_search(query=search_query, vector_store=vector_store, chunks=chunks, bm25=bm25, top_k=20)
-                else:
-                    retrieved_docs = []
+            if chunks and bm25 is not None and vector_store is not None:
+                retrieved_docs = hybrid_search(query=search_query, vector_store=vector_store, chunks=chunks, bm25=bm25, top_k=10)
             else:
                 retrieved_docs = []
 
-            # 7. Rerank with Cross-Encoder — filter noise, keep top 5 for LLM
-            reranked_docs = rerank_chunks(query=search_query, chunks=retrieved_docs, top_k=5)
+            # Extract global metadata for the LLM
+            session_docs_count = get_document_count(session)
+            session_doc_names = get_document_names(session)
+            session_chapters = get_chapter_names(session)
 
-            # 8. Generate answer — only recent history is passed to keep context tight
+            global_metadata = {
+                "document_count": session_docs_count,
+                "document_names": session_doc_names,
+                "chapters": session_chapters
+            }
+
+            # 7. Rerank with Cross-Encoder — filter noise, keep top 3 for LLM
+            reranked_docs = rerank_chunks(query=search_query, chunks=retrieved_docs, top_k=3)
+
             answer = generate_response(
-                query=original_query, retrieved_docs=reranked_docs, chat_history=recent_history
+                query=original_query, retrieved_docs=reranked_docs, chat_history=recent_history, global_metadata=global_metadata
             )
 
             # 9. Save this Q&A turn to the database — persists across server restarts
@@ -353,10 +292,10 @@ class RAGClearSessionAPIView(APIView):
         )
 
 
-import shutil
 
 
 class RAGDeleteSessionAPIView(APIView):
+
     def post(self, request, *args, **kwargs):
         session_id = request.data.get("session_id")
         if not session_id:
@@ -365,57 +304,73 @@ class RAGDeleteSessionAPIView(APIView):
         try:
             session = ChatSession.objects.get(session_id=session_id)
 
-            # Delete FAISS vector store directory from disk (contains index, chunks, bm25)
+            # =====================================================
+            # DELETE FAISS STORAGE
+            # =====================================================
+
             faiss_dir = session.chroma_path
+
             if os.path.isdir(faiss_dir):
                 try:
                     shutil.rmtree(faiss_dir)
                 except Exception as e:
                     print(f"Error removing FAISS directory: {e}")
-            # Delete uploaded document files belonging to this session (stored via SessionDocument entries)
+
+            # =====================================================
+            # DELETE ALL UPLOADED DOCUMENTS
+            # =====================================================
+
             for sdoc in session.documents.all():
+
                 if os.path.isfile(sdoc.document_path):
+
                     try:
                         os.remove(sdoc.document_path)
+
                     except Exception as e:
                         print(f"Error removing document {sdoc.document_path}: {e}")
-            # Remove the now‑empty parent folder if it exists
-            parent_dir = os.path.join("chroma_rag", "documents", session_id)
-            if os.path.isdir(parent_dir) and not os.listdir(parent_dir):
+
+            session_doc_dir = os.path.join("chroma_rag", "documents", session_id)
+
+            if os.path.isdir(session_doc_dir):
+
                 try:
-                    os.rmdir(parent_dir)
+                    shutil.rmtree(session_doc_dir)
                 except Exception as e:
-                    print(f"Error removing document folder {parent_dir}: {e}")
-
-            # No need to delete session.document_path (does not exist); DB rows are removed later
-                    if os.path.exists(parent_dir) and not os.listdir(parent_dir):
-                        os.rmdir(parent_dir)
-                except Exception as e:
-                    print(f"Error removing document file/folder: {e}")
-
-            # Delete session from database (cascades to ChatMessage)
+                    print(f"Error removing document folder {session_doc_dir}: {e}")
+            
             session.delete()
 
-            # Evict from in-process cache if this was the active session
-            global _rag_cache
-            if _rag_cache["session_id"] == session_id:
-                _rag_cache.update({
-                    "session_id":   None,
-                    "vector_store": None,
-                    "chunks":       None,
-                    "bm25":         None
-                })
-
             return Response(
-                {"status": "success", "message": f"Session '{session_id}' and all associated files deleted successfully."},
-                status=status.HTTP_200_OK
+                {
+                    "status": "success",
+                    "message": (
+                        f"Session '{session_id}' "
+                        f"and all associated files "
+                        f"deleted successfully."
+                    ),
+                },
+                status=status.HTTP_200_OK,
             )
 
         except ChatSession.DoesNotExist:
-            return Response({"error": f"Session '{session_id}' not found."}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+            return Response(
+                {
+                    "error": (
+                        f"Session '{session_id}' "
+                        f"not found."
+                    )
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        except Exception as e:
+
+            return Response(
+                {"error": str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
 class RAGUIView(View):
     def get(self, request):

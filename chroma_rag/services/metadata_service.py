@@ -15,10 +15,15 @@ def get_chapter_names(session):
 
     for row in metadata_rows:
         try:
+            if not row.headings:
+                continue
             headings = json.loads(row.headings)
-            result.extend(headings)
-        
-        except:
+            for item in headings:
+                if isinstance(item, dict) and "text" in item:
+                    result.append(item["text"])
+                elif isinstance(item, str):
+                    result.append(item)
+        except (TypeError, json.JSONDecodeError):
             pass
 
     return result

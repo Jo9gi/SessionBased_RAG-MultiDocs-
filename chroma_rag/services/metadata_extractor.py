@@ -4,9 +4,9 @@ def extract_headings(documents):
 
     headings = []
 
-    chapter_pattern = re.compile(r"^CHAPTER\s+\d+", re.IGNORECASE)
+    chapter_pattern = re.compile(r"^\s*CHAPTER\s+\d+", re.IGNORECASE)
 
-    toc_pattern = re.compile(r"^\d+\.\s+[A-Z].+")
+    toc_pattern = re.compile(r"^\s*\d+\.\s+[A-Z].+")
 
     for doc in documents:
 

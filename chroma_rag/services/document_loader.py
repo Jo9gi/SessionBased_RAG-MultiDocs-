@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 from langchain_core.documents import Document
-from langchain_community.document_loaders import PyPDFLoader, Docx2txtLoader, TextLoader
+from langchain_community.document_loaders import PyMuPDFLoader, Docx2txtLoader, TextLoader
 
 # =====================================================
 # DYNAMIC DOCUMENT LOADER (PDF, DOCX, TXT, EXCEL)
@@ -17,7 +17,7 @@ def load_document(file_path):
     documents = []
 
     if ext == ".pdf":
-        loader = PyPDFLoader(file_path)
+        loader = PyMuPDFLoader(file_path)
         documents = loader.load()
 
     elif ext == ".docx":

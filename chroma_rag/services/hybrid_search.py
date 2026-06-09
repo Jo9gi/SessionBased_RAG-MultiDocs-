@@ -1,7 +1,6 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
 from rank_bm25 import BM25Okapi
-from .retrieval import retrieve_chunks
 
 
 def clean_tokenize(text):
@@ -29,13 +28,17 @@ def reciprocal_rank_fusion(results_list, k=60):
     return [doc_map[doc_id] for doc_id, _ in ranked]
 
 
-def hybrid_search(query, vector_store, chunks, bm25, top_k=20):
+def hybrid_search(query, vector_store, chunks, bm25, top_k=15):
     """BM25 + dense retrieval run in parallel, then fused via RRF."""
     query_tokens = clean_tokenize(query)
 
+    def retrieve_dense(query, vector_store, top_k):
+        retriever = vector_store.as_retriever(search_kwargs={"k": top_k})
+        return retriever.invoke(query)
+
     with ThreadPoolExecutor(max_workers=2) as executor:
         bm25_future  = executor.submit(bm25.get_top_n, query_tokens, chunks, top_k)
-        dense_future = executor.submit(retrieve_chunks, query, vector_store, top_k)
+        dense_future = executor.submit(retrieve_dense, query, vector_store, top_k)
         bm25_results  = bm25_future.result()
         dense_results = dense_future.result()
 

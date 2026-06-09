@@ -7,31 +7,13 @@ from .embedding import embedding_model
 FAISS_DIR = "faiss_indices"
 
 
-# =====================================================
-# DIRECTORY HELPERS
-# =====================================================
-
 def _ensure_dir(path):
     if not os.path.isdir(path):
         os.makedirs(path, exist_ok=True)
 
 
 def _index_path(session_id: str) -> str:
-    """
-    Session storage directory.
-
-    Example:
-    faiss_indices/
-        session_id.index/
-            index.faiss
-            index.pkl
-            chunks.pkl
-            bm25.pkl
-    """
-    return os.path.join(
-        FAISS_DIR,
-        f"{session_id}.index"
-    )
+    return os.path.join(FAISS_DIR, f"{session_id}.index")
 
 
 def _chunks_path(session_id: str) -> str:
@@ -39,26 +21,15 @@ def _chunks_path(session_id: str) -> str:
 
 
 def _bm25_path(session_id: str) -> str:
-    return os.path.join(_index_path(session_id),
-        "bm25.pkl"
-    )
+    return os.path.join(_index_path(session_id),"bm25.pkl")
 
 
-# =====================================================
-# FAISS VECTOR STORE
-# =====================================================
 
 def create_vector_store(chunks, session_id: str):
-    """
-    Create and persist FAISS vector store.
-    """
 
     _ensure_dir(FAISS_DIR)
 
-    vector_store = FAISS.from_documents(
-        chunks,
-        embedding_model
-    )
+    vector_store = FAISS.from_documents(chunks, embedding_model)
 
     index_path = _index_path(session_id)
 
@@ -74,8 +45,7 @@ def load_vector_store(session_id: str):
 
     index_path = _index_path(session_id)
 
-    if os.path.isdir(index_path):
-
+    if os.path.exists(os.path.join(index_path, "index.faiss")):
         return FAISS.load_local(index_path, embedding_model, allow_dangerous_deserialization=True)
 
     return None
