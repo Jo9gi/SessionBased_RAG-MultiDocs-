@@ -7,6 +7,6 @@ load_dotenv()
 embedding_model = OpenAIEmbeddings(
     model="text-embedding-3-small", 
     api_key=os.getenv("OPENAI_API_KEY"),
-    chunk_size=100,
-    max_retries=5
+    # chunk_size=100,
+    # max_retries=5
 )

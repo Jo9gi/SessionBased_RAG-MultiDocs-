@@ -186,6 +186,10 @@ class RAGQueryAPIView(APIView):
                     {"error": f"Session '{session_id}' not found. Please upload a document to start a new session."},
                     status=status.HTTP_404_NOT_FOUND)
 
+            import time
+            
+            # --- STAGE 1: Load from Disk ---
+            t0 = time.time()
             vector_store = load_vector_store(session_id)
             chunks = load_chunks(session_id)
             bm25 = load_bm25(session_id)
@@ -200,16 +204,38 @@ class RAGQueryAPIView(APIView):
             # 3. Load this session's chat history from the database
             chat_history = get_history(session_id)
 
-        
             HISTORY_WINDOW = 3   # number of recent Q+A turns to keep (each turn = 2 messages)
             recent_history = chat_history[-(HISTORY_WINDOW * 2):] if chat_history else []
-
             search_query = original_query
+            
+            t1 = time.time()
+            print(f"⏱️ STAGE 1 (Disk Load & History): {t1 - t0:.2f} seconds")
 
+            # --- STAGE 2: Hybrid Search ---
             if chunks and bm25 is not None and vector_store is not None:
                 retrieved_docs = hybrid_search(query=search_query, vector_store=vector_store, chunks=chunks, bm25=bm25, top_k=10)
             else:
                 retrieved_docs = []
+
+            # # --- EXACT PAGE OVERRIDE ---
+            # import re
+            # page_match = re.search(r'\bpage\s*(\d+)\b', query_lower)
+            # if page_match and chunks:
+            #     target_page = int(page_match.group(1))
+            #     exact_page_chunks = []
+            #     for doc in chunks:
+            #         doc_page = doc.metadata.get("page")
+            #         # PyMuPDF is usually 0-indexed, so page 76 in text is often index 75 or 76. Let's catch both.
+            #         if str(doc_page) == str(target_page) or str(doc_page) == str(target_page - 1):
+            #             # Ensure we don't duplicate
+            #             if doc not in retrieved_docs:
+            #                 exact_page_chunks.append(doc)
+                
+            #     # Push the exact page chunks to the VERY top of the retrieved docs
+            #     retrieved_docs = exact_page_chunks + retrieved_docs
+                
+            t2 = time.time()
+            print(f"⏱️ STAGE 2 (Hybrid Search - FAISS+BM25): {t2 - t1:.2f} seconds")
 
             # Extract global metadata for the LLM
             session_docs_count = get_document_count(session)
@@ -222,12 +248,31 @@ class RAGQueryAPIView(APIView):
                 "chapters": session_chapters
             }
 
-            # 7. Rerank with Cross-Encoder — filter noise, keep top 3 for LLM
+            # --- STAGE 3: Reranker (BYPASSED) ---
             reranked_docs = rerank_chunks(query=search_query, chunks=retrieved_docs, top_k=3)
+            
+            t3 = time.time()
+            print(f"⏱️ STAGE 3 (Reranker): {t3 - t2:.2f} seconds")
 
+            # --- STAGE 4: LLM Generation ---
+            # top_chunks = retrieved_docs[:5]
+            
+            print(f"\nRAW HYBRID SEARCH CHUNKS (top {len(reranked_docs)}) for query: {search_query}")
+            # for doc in top_chunks:
+            for doc in reranked_docs:
+                print(doc.page_content)
+                print(f"  page={doc.metadata.get('page')}")
+            print("\n")
+
+            # Passing the top 5 chunks directly from Hybrid Search to the LLM
             answer = generate_response(
                 query=original_query, retrieved_docs=reranked_docs, chat_history=recent_history, global_metadata=global_metadata
             )
+            
+            t4 = time.time()
+            print(f"⏱️ STAGE 4 (GROK LLM Generation): {t4 - t3:.2f} seconds")
+            print(f"=====================================")
+            print(f"⏱️ TOTAL PIPELINE LATENCY: {t4 - t0:.2f} seconds\n")
 
             # 9. Save this Q&A turn to the database — persists across server restarts
             add_to_history(session_id, original_query, answer)

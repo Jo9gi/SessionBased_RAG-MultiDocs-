@@ -28,7 +28,7 @@ def reciprocal_rank_fusion(results_list, k=60):
     return [doc_map[doc_id] for doc_id, _ in ranked]
 
 
-def hybrid_search(query, vector_store, chunks, bm25, top_k=15):
+def hybrid_search(query, vector_store, chunks, bm25, top_k):
     """BM25 + dense retrieval run in parallel, then fused via RRF."""
     query_tokens = clean_tokenize(query)
 
