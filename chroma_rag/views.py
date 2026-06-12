@@ -79,9 +79,13 @@ class RAGUploadAPIView(APIView):
                 session_doc_dir = os.path.join("chroma_rag", "documents", session_id)
 
                 # Generate session name using LLM
-                prompt = f"Generate a short, concise 3-5 word title for a document named '{uploaded_file.name}'."
+                prompt = f"Generate a short, concise 3-5 word title for a document named '{uploaded_file.name}'. Return ONLY the title, nothing else."
                 try:
-                    session_name = llm.invoke(prompt).content.strip().replace('"', '')
+                    response = llm.invoke(prompt).content.strip().replace('"', '')
+                    # Extract only the first line to avoid multi-line LLM responses
+                    session_name = response.split('\n')[0].strip()
+                    if not session_name or len(session_name) == 0:
+                        session_name = uploaded_file.name
                 except:
                     session_name = uploaded_file.name
                     

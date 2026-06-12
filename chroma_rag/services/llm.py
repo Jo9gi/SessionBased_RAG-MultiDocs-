@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 load_dotenv()
 
-llm = ChatGroq(model="meta-llama/llama-4-scout-17b-16e-instruct", temperature=0, api_key=os.getenv("GROQ_API_KEY"))
+llm = ChatGroq(model="meta-llama/llama-4-scout-17b-16e-instruct", temperature=0.2, api_key=os.getenv("GROQ_API_KEY"))
 
 
 def generate_response(query, retrieved_docs, chat_history=None, global_metadata=None):
@@ -114,10 +114,11 @@ Answer the user's question using ONLY the provided CONTEXT and SESSION METADATA.
 Rules:
 - Do not use outside knowledge.
 - Do not make assumptions.
+- Do NOT include citations, source references, or page numbers in your answer.
 - If the answer is not present in the provided information, reply exactly:
   "I could not find relevant information."
 - Use Conversation History only to understand references such as "it", "that section", or "the previous chapter".
-- Cite relevant sources briefly in your answer.
+
 
 {f"Conversation History:{history_text}" if history_text else ""}
 

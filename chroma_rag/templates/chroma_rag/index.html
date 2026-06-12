@@ -939,7 +939,7 @@
           <div style="display: flex; align-items: center; width: 100%; gap: 10px;">
             <span class="session-icon">${getFileIcon(firstDocName)}</span>
             <div class="session-info">
-              <span class="session-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
+              <span class="session-name">${escapeHtml(displayName)}</span>
               <span class="session-date">${formattedDate}</span>
             </div>
           </div>
@@ -988,7 +988,9 @@
     // Update Header
     workspaceHeader.style.visibility = "visible";
     headerDocTitle.textContent = displayName;
-    headerDocTitle.title = displayName;
+    // headerDocTitle.title = displayName;
+    headerDocTitle.removeAttribute("title");
+
     
     const docCount = documentNames ? documentNames.length : 0;
     headerDocChunks.textContent = `${docCount} document(s)`;
